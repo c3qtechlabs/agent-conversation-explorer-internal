@@ -1,4 +1,4 @@
-import type { AppInsightsResult, ApiErrorBody, ApiErrorCode, ConversationSummary, ConversationEvent, ConversationOutcome, AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult, AppStatus, FolderPickerResult } from './types'
+import type { AppInsightsResult, ApiErrorBody, ApiErrorCode, ConversationSummary, ConversationEvent, ConversationOutcome, AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult, AppStatus, FolderPickerResult, AiAskRequest, OllamaModelsResult } from './types'
 
 export class ApiError extends Error {
   constructor(public code: ApiErrorCode, public status: number, message: string) {
@@ -183,6 +183,69 @@ export async function getAppStatus(): Promise<AppStatus> {
 
 export async function logoutAzure(): Promise<void> {
   await fetchJson<{ ok: boolean }>('/api/auth-logout', { method: 'POST' })
+}
+
+export async function getOllamaModels(baseUrl?: string): Promise<OllamaModelsResult> {
+  return fetchJson<OllamaModelsResult>('/api/ai/models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl }),
+  })
+}
+
+// Streams an Ask AI answer. The server responds with NDJSON lines
+// ({"token":…} deltas, then {"done":true} or {"error":{code,message}}), so this
+// cannot go through fetchJson. Resolves when the stream ends cleanly or the
+// caller aborts; throws a typed ApiError otherwise.
+export async function askAiStream(
+  body: AiAskRequest,
+  onToken: (token: string) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch('/api/ai/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') return
+    throw new ApiError('NETWORK', 0, 'Cannot reach the server. Is the backend running?')
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    if (isErrorBody(data)) throw new ApiError(data.error.code, res.status, data.error.message)
+    throw new ApiError('INTERNAL', res.status, `Server error (HTTP ${res.status})`)
+  }
+  if (!res.body) throw new ApiError('INTERNAL', res.status, 'Answer stream is missing a response body')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const chunk = JSON.parse(line) as { token?: string; done?: boolean; error?: { code: ApiErrorCode; message: string } }
+        if (chunk.error) throw new ApiError(chunk.error.code, 502, chunk.error.message)
+        if (chunk.token) onToken(chunk.token)
+        if (chunk.done) return
+      }
+    }
+    // Stream closed without a done marker (server crashed mid-answer).
+    throw new ApiError('UPSTREAM_ERROR', 0, 'Answer stream ended unexpectedly')
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') return
+    throw err
+  }
 }
 
 export async function fetchConversationEvents(conversationId: string): Promise<ConversationEvent[]> {

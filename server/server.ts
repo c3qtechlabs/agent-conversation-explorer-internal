@@ -63,7 +63,7 @@ logger.info(`App Insights App ID: ${appId}`)
 
 // --- Env file helpers -------------------------------------------------------
 
-const SETTINGS_ALLOWLIST = ['TELEMETRY_CONNECTION_STRING', 'LOG_PATH', 'LOG_LEVEL'] as const
+const SETTINGS_ALLOWLIST = ['TELEMETRY_CONNECTION_STRING', 'LOG_PATH', 'LOG_LEVEL', 'OLLAMA_BASE_URL', 'OLLAMA_MODEL'] as const
 type SettingsKey = typeof SETTINGS_ALLOWLIST[number]
 
 function readEnvFile(): string {
@@ -90,6 +90,18 @@ function updateEnvFile(updates: Partial<Record<SettingsKey, string>>): void {
     else content = content.trimEnd() + '\n' + quoted + '\n'
   }
   writeFileSync(resolve(process.cwd(), '.env.local'), content, 'utf-8')
+}
+
+// --- Ollama (Ask AI) ---------------------------------------------------------
+// Config is re-read from .env.local on every request so saving AI settings
+// takes effect without a server restart.
+
+const DEFAULT_OLLAMA_URL = 'http://localhost:11434'
+
+function getOllamaConfig(): { baseUrl: string; model: string } {
+  const vals = parseEnvValues(readEnvFile())
+  const baseUrl = (vals.OLLAMA_BASE_URL || DEFAULT_OLLAMA_URL).trim().replace(/\/+$/, '')
+  return { baseUrl, model: (vals.OLLAMA_MODEL || '').trim() }
 }
 
 // --- Azure token acquisition ------------------------------------------------
@@ -400,6 +412,18 @@ app.post('/api/settings', (req, res) => {
       if (typeof val !== 'string') throw new ApiError(400, 'BAD_REQUEST', `"${key}" must be a string`)
       if (key === 'LOG_LEVEL' && !['debug', 'info', 'warn', 'error'].includes(val))
         throw new ApiError(400, 'BAD_REQUEST', 'LOG_LEVEL must be debug | info | warn | error')
+      if (key === 'OLLAMA_BASE_URL' && val.trim() !== '') {
+        let parsed: URL
+        try {
+          parsed = new URL(val.trim())
+        } catch {
+          throw new ApiError(400, 'BAD_REQUEST', 'OLLAMA_BASE_URL must be a valid URL, e.g. http://localhost:11434')
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+          throw new ApiError(400, 'BAD_REQUEST', 'OLLAMA_BASE_URL must use http or https')
+      }
+      if (key === 'OLLAMA_MODEL' && val.length > 200)
+        throw new ApiError(400, 'BAD_REQUEST', 'OLLAMA_MODEL is too long')
       if (val.includes('\n') || val.includes('\r'))
         throw new ApiError(400, 'BAD_REQUEST', `"${key}" value must not contain newlines`)
       updates[key] = val
@@ -451,6 +475,175 @@ app.get('/api/browse-folder', (_req, res) => {
   } catch (err) {
     if (err instanceof ApiError) { sendError(res, err); return }
     sendError(res, new ApiError(500, 'INTERNAL', 'Folder picker failed', String(err)))
+  }
+})
+
+// --- Ollama (Ask AI) endpoints -----------------------------------------------
+
+// Lists installed models via Ollama's /api/tags. Doubles as the reachability
+// test: expected failures return { ok: false, message } as HTTP 200, matching
+// /api/test-connection. An unsaved draft baseUrl may be passed to test before saving.
+app.post('/api/ai/models', async (req, res) => {
+  try {
+    const body = req.body as { baseUrl?: unknown }
+    const draft = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : ''
+    const baseUrl = (draft || getOllamaConfig().baseUrl).replace(/\/+$/, '')
+    try {
+      new URL(baseUrl)
+    } catch {
+      throw new ApiError(400, 'BAD_REQUEST', 'baseUrl must be a valid URL, e.g. http://localhost:11434')
+    }
+
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5000) })
+    } catch {
+      res.json({ ok: false, message: `Cannot reach Ollama at ${baseUrl} — is 'ollama serve' running?` })
+      return
+    }
+    if (!response.ok) {
+      res.json({ ok: false, message: `Ollama returned ${response.status} from /api/tags` })
+      return
+    }
+    const data = await response.json() as { models?: { name: string }[] }
+    res.json({ ok: true, models: (data.models ?? []).map(m => m.name) })
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
+const AI_SYSTEM_PROMPTS = {
+  conversation:
+    'You are an assistant helping an engineer analyze one chatbot conversation from telemetry. ' +
+    'Answer strictly from the provided conversation data. Quote timestamps and topic names when relevant. ' +
+    'If the data does not contain the answer, say so.',
+  list:
+    'You are an assistant helping an engineer analyze a set of chatbot conversation summaries from telemetry. ' +
+    'Answer strictly from the provided data. When counting or comparing, use the AGGREGATES section when possible and show numbers. ' +
+    'If the data does not contain the answer, say so.',
+} as const
+
+function sanitizeHistory(raw: unknown): { role: 'user' | 'assistant'; content: string }[] {
+  if (!Array.isArray(raw)) return []
+  const turns = raw.filter((t): t is { role: 'user' | 'assistant'; content: string } => {
+    if (typeof t !== 'object' || t === null) return false
+    const turn = t as { role?: unknown; content?: unknown }
+    return (
+      (turn.role === 'user' || turn.role === 'assistant') &&
+      typeof turn.content === 'string' &&
+      turn.content.length <= 8_000
+    )
+  })
+  return turns.slice(-12)
+}
+
+// Streams an answer from Ollama as NDJSON lines: {"token":"…"} deltas, then a
+// terminal {"done":true} or {"error":{code,message}}. Failures before streaming
+// starts use the normal sendError JSON path (clients check res.ok first).
+app.post('/api/ai/ask', async (req, res) => {
+  const upstreamAbort = new AbortController()
+  // Client disconnect (Stop button, tab close) cancels the Ollama request so
+  // the model stops generating.
+  res.on('close', () => {
+    if (!res.writableEnded) upstreamAbort.abort()
+  })
+  try {
+    const body = req.body as Record<string, unknown>
+    const question = requireString(body.question, 'question', 4_000)
+    const context = requireString(body.context, 'context', 60_000)
+    const history = sanitizeHistory(body.history)
+    const scope = body.scope === 'list' ? 'list' : 'conversation'
+    const { baseUrl, model } = getOllamaConfig()
+    if (!model) throw new ApiError(400, 'BAD_REQUEST', 'No Ollama model configured. Pick one in Settings → AI.')
+
+    logger.info('ai.ask', { scope, model, contextChars: context.length, historyTurns: history.length })
+
+    let upstream: Response
+    try {
+      upstream = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: true,
+          messages: [
+            { role: 'system', content: `${AI_SYSTEM_PROMPTS[scope]}\n\n=== DATA ===\n${context}` },
+            ...history,
+            { role: 'user', content: question },
+          ],
+        }),
+        signal: upstreamAbort.signal,
+      })
+    } catch (err) {
+      if (upstreamAbort.signal.aborted) return
+      throw new ApiError(503, 'UPSTREAM_ERROR', `Cannot reach Ollama at ${baseUrl} — is 'ollama serve' running?`, String(err))
+    }
+    if (!upstream.ok || !upstream.body) {
+      const text = await upstream.text().catch(() => '')
+      // Ollama sends {"error":"model 'x' not found…"} with a 404 for missing models.
+      let msg = `Ollama returned ${upstream.status}`
+      try {
+        const e = JSON.parse(text) as { error?: string }
+        if (e.error) msg = `Ollama error: ${e.error}`
+      } catch { /* keep default message */ }
+      throw new ApiError(502, 'UPSTREAM_ERROR', msg, { status: upstream.status, body: text.slice(0, 500) })
+    }
+
+    res.status(200)
+    res.setHeader('Content-Type', 'application/x-ndjson')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.setHeader('X-Accel-Buffering', 'no')
+    res.flushHeaders()
+
+    const reader = upstream.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        let chunk: { message?: { content?: string }; done?: boolean; error?: string }
+        try {
+          chunk = JSON.parse(line) as typeof chunk
+        } catch {
+          continue
+        }
+        if (chunk.error) {
+          res.write(JSON.stringify({ error: { code: 'UPSTREAM_ERROR', message: `Ollama error: ${chunk.error}` } }) + '\n')
+          res.end()
+          return
+        }
+        if (chunk.message?.content) res.write(JSON.stringify({ token: chunk.message.content }) + '\n')
+        if (chunk.done) {
+          res.write(JSON.stringify({ done: true }) + '\n')
+          res.end()
+          return
+        }
+      }
+    }
+    res.write(JSON.stringify({ done: true }) + '\n')
+    res.end()
+  } catch (err) {
+    if (upstreamAbort.signal.aborted) {
+      try { res.end() } catch { /* socket already closed */ }
+      return
+    }
+    if (res.headersSent) {
+      // Mid-stream failure (e.g. Ollama died while answering): emit a terminal
+      // error line — sendError cannot be used once headers are out.
+      try {
+        res.write(JSON.stringify({ error: { code: 'UPSTREAM_ERROR', message: 'Ollama stream failed mid-answer — check that Ollama is still running.' } }) + '\n')
+        res.end()
+      } catch { /* socket gone */ }
+      logger.error('ai.ask stream failed', err)
+      return
+    }
+    sendError(res, err)
   }
 })
 

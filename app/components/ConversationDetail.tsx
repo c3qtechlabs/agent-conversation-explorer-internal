@@ -6,12 +6,14 @@ import ChatView, { type ChannelFilter } from './ChatView'
 import ExecutionPath from './ExecutionPath'
 import ErrorPanel from './ErrorPanel'
 import ErrorState from './ErrorState'
+import AskAI from './AskAI'
+import { buildConversationContext } from '../utils/aiContext'
 
 interface Props {
   conversation: ConversationSummary
 }
 
-type Tab = 'chat' | 'execution' | 'errors'
+type Tab = 'chat' | 'execution' | 'errors' | 'ask'
 
 function getDesignModeLabel(events: ConversationEvent[]): { label: string; tone: 'design' | 'live' } | null {
   for (const event of events) {
@@ -31,7 +33,7 @@ const CHANNEL_FILTERS: { value: ChannelFilter; label: string; title: string }[] 
   { value: 'voice', label: 'S',   title: 'Show voice only' },
 ]
 
-const TABS: Tab[] = ['chat', 'execution', 'errors']
+const TABS: Tab[] = ['chat', 'execution', 'errors', 'ask']
 
 const EXEC_NAMES = new Set(['TopicStart', 'TopicAction', 'TopicEnd'])
 const MSG_NAMES  = new Set(['BotMessageSend', 'BotMessageReceived'])
@@ -182,6 +184,8 @@ export default function ConversationDetail({ conversation }: Props) {
               ? `Chat (${messages.length})`
               : id === 'execution'
               ? `Execution Path (${execEvents.length})`
+              : id === 'ask'
+              ? 'Ask AI'
               : `Errors${errors.length > 0 ? ` (${errors.length})` : ''}`
             return (
               <button
@@ -207,7 +211,7 @@ export default function ConversationDetail({ conversation }: Props) {
       {loading && <div className="loading" role="status" style={{ padding: 20 }}>Loading events…</div>}
       {error != null && <ErrorState error={error} variant="detail" onRetry={() => setRefreshKey(k => k + 1)} />}
 
-      {!loading && !error && (
+      {!loading && !error && tab !== 'ask' && (
         <div
           role="tabpanel"
           id={`panel-${tab}`}
@@ -218,6 +222,27 @@ export default function ConversationDetail({ conversation }: Props) {
           {tab === 'chat'      && <ChatView events={messages} allEvents={events} channelFilter={channelFilter} useUtc={useUtc} showActivityDetails={showActivityDetails} />}
           {tab === 'execution' && <ExecutionPath events={execEvents} otherEvents={otherEvents} highlightActionId={highlightActionId} useUtc={useUtc} showActivityDetails={showActivityDetails} />}
           {tab === 'errors'    && <ErrorPanel events={errors} allEvents={events} onNavigate={handleNavigateToAction} useUtc={useUtc} />}
+        </div>
+      )}
+
+      {/* Always mounted (hidden-toggled) so the Ask AI chat history survives tab
+          switches; the key resets it when a different conversation is selected. */}
+      {!loading && !error && (
+        <div
+          role="tabpanel"
+          id="panel-ask"
+          aria-labelledby="tab-ask"
+          tabIndex={0}
+          className="tab-content"
+          hidden={tab !== 'ask'}
+        >
+          <AskAI
+            key={conversation.conversationId}
+            scope="conversation"
+            buildContext={() => buildConversationContext(conversation, { messages, execEvents, errors })}
+            placeholder="Ask about this conversation…"
+            emptyHint="Ask anything about this conversation — e.g. 'Why did it error?' or 'Summarize what the user wanted.'"
+          />
         </div>
       )}
     </div>

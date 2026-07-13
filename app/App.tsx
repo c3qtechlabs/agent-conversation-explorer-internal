@@ -4,9 +4,11 @@ import ConversationDetail from './components/ConversationDetail'
 import ErrorBoundary from './components/ErrorBoundary'
 import SettingsMenu, { type Theme } from './components/SettingsMenu'
 import AppFooter from './components/AppFooter'
+import AskAI from './components/AskAI'
 import { ApiError, getAuthStatus, getSettings } from './api'
 import type { AuthStatus, ConversationSummary } from './types'
-import { logAction, logWarn, setClientLogLevel } from './utils/logger'
+import { logAction, logUserAction, logWarn, setClientLogLevel } from './utils/logger'
+import { buildListContext } from './utils/aiContext'
 
 const AUTH_POLL_MS = 120_000
 
@@ -17,6 +19,8 @@ export default function App() {
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null)
   const [azureOnline, setAzureOnline] = useState<boolean | null>(null)
   const [listRefreshSignal, setListRefreshSignal] = useState(0)
+  const [filteredConvs, setFilteredConvs] = useState<ConversationSummary[]>([])
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false)
   const refreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const prevBackendOnline = useRef<boolean | null>(null)
   const prevAzureOnline = useRef<boolean | null>(null)
@@ -96,6 +100,12 @@ export default function App() {
           Agent Conversation Explorer
           <span className="beta-badge">Beta</span>
         </span>
+        <button
+          className="ask-ai-toggle"
+          aria-pressed={aiDrawerOpen}
+          onClick={() => { logUserAction('App', 'aiDrawer.toggled', { open: !aiDrawerOpen }); setAiDrawerOpen(o => !o) }}
+          title="Ask AI about the filtered conversations"
+        >✦ Ask AI</button>
         <SettingsMenu theme={theme} onThemeChange={setTheme} open={settingsOpen} onOpenChange={setSettingsOpen} onAuthChange={handleAuthChange} onConnectionChange={() => setListRefreshSignal(s => s + 1)} />
       </header>
       {(backendOnline === false || azureOnline === false) && (
@@ -110,7 +120,7 @@ export default function App() {
       )}
       <div className="app-body">
         <aside className="conv-panel">
-          <ConversationList onSelect={setSelected} selected={selected} onOpenSettings={() => setSettingsOpen(true)} refreshSignal={listRefreshSignal} onFetchStatus={handleFetchStatus} />
+          <ConversationList onSelect={setSelected} selected={selected} onOpenSettings={() => setSettingsOpen(true)} refreshSignal={listRefreshSignal} onFetchStatus={handleFetchStatus} onFilteredChange={setFilteredConvs} />
         </aside>
         <main className="detail-panel">
           {selected ? (
@@ -121,6 +131,22 @@ export default function App() {
             <div className="empty-state">Select a conversation to explore</div>
           )}
         </main>
+      </div>
+      {/* Always mounted (hidden-toggled) so the Ask AI history survives closing
+          and reopening the drawer. Context is built at send time, so answers
+          always reflect the current filters. */}
+      <div className="ai-drawer" hidden={!aiDrawerOpen}>
+        <div className="ai-drawer-header">
+          <span>Ask AI — {filteredConvs.length} filtered conversation{filteredConvs.length !== 1 ? 's' : ''}</span>
+          <button className="ai-drawer-close" aria-label="Close Ask AI" onClick={() => setAiDrawerOpen(false)}>✕</button>
+        </div>
+        <AskAI
+          scope="list"
+          buildContext={() => buildListContext(filteredConvs)}
+          placeholder="Ask about the filtered conversations…"
+          emptyHint="Ask aggregate questions — e.g. 'Which topic errors most?' or 'Summarize the abandoned conversations.'"
+          disabledReason={filteredConvs.length === 0 ? 'No conversations match the current filters.' : undefined}
+        />
       </div>
       <AppFooter auth={auth} refreshSignal={listRefreshSignal} backendOnline={backendOnline} onRetry={retryNow} />
     </div>

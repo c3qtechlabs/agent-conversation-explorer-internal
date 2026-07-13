@@ -69,6 +69,8 @@ export interface EnvSettings {
   TELEMETRY_CONNECTION_STRING: string
   LOG_PATH: string
   LOG_LEVEL: string
+  OLLAMA_BASE_URL: string
+  OLLAMA_MODEL: string
 }
 
 export interface ConnectionTestResult {
@@ -79,4 +81,22 @@ export interface ConnectionTestResult {
 export interface FolderPickerResult {
   cancelled: boolean
   path?: string
+}
+
+export interface AiChatTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface OllamaModelsResult {
+  ok: boolean
+  models?: string[]
+  message?: string
+}
+
+export interface AiAskRequest {
+  question: string
+  context: string
+  history?: AiChatTurn[]
+  scope: 'conversation' | 'list'
 }

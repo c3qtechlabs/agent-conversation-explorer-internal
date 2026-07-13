@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { getAuthStatus, startAzureLogin, logoutAzure, getSettings, saveSettings, testConnection, browseFolder } from '../api'
-import type { AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult } from '../types'
+import { getAuthStatus, startAzureLogin, logoutAzure, getSettings, saveSettings, testConnection, browseFolder, getOllamaModels } from '../api'
+import type { AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult, OllamaModelsResult } from '../types'
 import { focusFirstElement, trapTabKey } from './focusUtils'
 import { logAction, logUserAction, logWarn } from '../utils/logger'
 
@@ -49,6 +49,15 @@ export default function SettingsMenu({ theme, onThemeChange, open, onOpenChange,
   const [logSaved, setLogSaved] = useState(false)
   const [logError, setLogError] = useState<string | null>(null)
   const [browsing, setBrowsing] = useState(false)
+
+  // AI (Ollama) section
+  const [aiDraft, setAiDraft] = useState<Pick<EnvSettings, 'OLLAMA_BASE_URL' | 'OLLAMA_MODEL'> | null>(null)
+  const [aiModels, setAiModels] = useState<string[]>([])
+  const [aiTestResult, setAiTestResult] = useState<OllamaModelsResult | null>(null)
+  const [aiTesting, setAiTesting] = useState(false)
+  const [aiSaving, setAiSaving] = useState(false)
+  const [aiSaved, setAiSaved] = useState(false)
+  const [aiError, setAiError] = useState<string | null>(null)
 
   function closeSettings() {
     setOpen(false)
@@ -146,9 +155,16 @@ export default function SettingsMenu({ theme, onThemeChange, open, onOpenChange,
       .then(s => {
         setConnStrDraft(s.TELEMETRY_CONNECTION_STRING)
         setLogDraft({ LOG_LEVEL: s.LOG_LEVEL, LOG_PATH: s.LOG_PATH })
+        setAiDraft({ OLLAMA_BASE_URL: s.OLLAMA_BASE_URL, OLLAMA_MODEL: s.OLLAMA_MODEL })
       })
       .catch(err => setLogError((err as Error).message))
       .finally(() => setSettingsLoading(false))
+
+    // Silently pre-populate the model dropdown from the saved base URL; the
+    // Test button surfaces failures explicitly when the user asks for them.
+    getOllamaModels()
+      .then(r => { if (r.ok && r.models) setAiModels(r.models) })
+      .catch(() => {})
   }
 
   useEffect(() => { if (open) loadAll() }, [open])
@@ -284,6 +300,41 @@ export default function SettingsMenu({ theme, onThemeChange, open, onOpenChange,
       setLogError((err as Error).message)
     } finally {
       setLogSaving(false)
+    }
+  }
+
+  async function handleTestOllama() {
+    if (!aiDraft) return
+    logAction('SettingsMenu', 'ollama.testInitiated')
+    setAiTesting(true)
+    setAiTestResult(null)
+    try {
+      const result = await getOllamaModels(aiDraft.OLLAMA_BASE_URL || undefined)
+      logUserAction('SettingsMenu', 'ollama.testResult', { ok: result.ok, modelCount: result.models?.length ?? 0 })
+      setAiTestResult(result)
+      if (result.ok && result.models) setAiModels(result.models)
+    } catch (err) {
+      setAiTestResult({ ok: false, message: (err as Error).message })
+    } finally {
+      setAiTesting(false)
+    }
+  }
+
+  async function handleSaveAi() {
+    if (!aiDraft) return
+    setAiSaving(true)
+    setAiError(null)
+    setAiSaved(false)
+    try {
+      await saveSettings({ OLLAMA_BASE_URL: aiDraft.OLLAMA_BASE_URL, OLLAMA_MODEL: aiDraft.OLLAMA_MODEL })
+      logUserAction('SettingsMenu', 'ollama.saved', { model: aiDraft.OLLAMA_MODEL })
+      setAiSaved(true)
+      setTimeout(() => setAiSaved(false), 3000)
+    } catch (err) {
+      logWarn('SettingsMenu', 'ollama.saveFailed', { message: (err as Error).message })
+      setAiError((err as Error).message)
+    } finally {
+      setAiSaving(false)
     }
   }
 
@@ -515,6 +566,86 @@ export default function SettingsMenu({ theme, onThemeChange, open, onOpenChange,
               >
                 {logSaving ? 'Saving…' : 'Save'}
               </button>
+            </div>
+
+            <div className="settings-divider" />
+
+            <div className="settings-body">
+              <div className="settings-section-label">AI (Ollama)</div>
+
+              {settingsLoading && <div className="config-loading">Loading…</div>}
+
+              {!settingsLoading && aiDraft && (
+                <>
+                  <div className="config-field">
+                    <label className="config-label" htmlFor="cfg-ollama-url">Ollama Base URL</label>
+                    <input
+                      id="cfg-ollama-url"
+                      className="config-input"
+                      type="text"
+                      value={aiDraft.OLLAMA_BASE_URL}
+                      placeholder="http://localhost:11434"
+                      spellCheck={false}
+                      onChange={e => {
+                        const value = e.target.value
+                        setAiDraft(d => d ? { ...d, OLLAMA_BASE_URL: value } : d)
+                        setAiTestResult(null)
+                        setAiModels([])
+                      }}
+                    />
+                  </div>
+
+                  <div className="config-field">
+                    <label className="config-label" htmlFor="cfg-ollama-model">Model</label>
+                    <select
+                      id="cfg-ollama-model"
+                      className="config-select"
+                      value={aiDraft.OLLAMA_MODEL}
+                      onChange={e => setAiDraft(d => d ? { ...d, OLLAMA_MODEL: e.target.value } : d)}
+                    >
+                      <option value="">— select a model —</option>
+                      {aiDraft.OLLAMA_MODEL && !aiModels.includes(aiDraft.OLLAMA_MODEL) && (
+                        <option value={aiDraft.OLLAMA_MODEL}>{aiDraft.OLLAMA_MODEL} (saved)</option>
+                      )}
+                      {aiModels.map(m => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                    <div className="config-hint">
+                      Models come from <code>ollama list</code>. Pull more with <code>ollama pull &lt;name&gt;</code>.
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {aiError && <div className="config-error">{aiError}</div>}
+              {aiSaved && <div className="config-success">Saved.</div>}
+              {aiTestResult && (
+                <div className={aiTestResult.ok ? 'config-success' : 'config-error'}>
+                  {aiTestResult.ok
+                    ? `✓ Ollama reachable — ${aiTestResult.models?.length ?? 0} model${(aiTestResult.models?.length ?? 0) !== 1 ? 's' : ''} installed.`
+                    : `✗ ${aiTestResult.message}`}
+                </div>
+              )}
+              <div className="config-hint" style={{ marginBottom: 8 }}>
+                Conversation content is sent only to your local Ollama instance.
+              </div>
+              <div className="conn-btn-row">
+                <button
+                  type="button"
+                  className="auth-btn secondary"
+                  onClick={handleTestOllama}
+                  disabled={aiTesting || settingsLoading || !aiDraft}
+                >
+                  {aiTesting ? 'Testing…' : 'Test Ollama'}
+                </button>
+                <button
+                  type="button"
+                  className="config-save-btn conn-save"
+                  onClick={handleSaveAi}
+                  disabled={aiSaving || settingsLoading || !aiDraft}
+                >
+                  {aiSaving ? 'Saving…' : 'Save'}
+                </button>
+              </div>
             </div>
           </div>
         </>

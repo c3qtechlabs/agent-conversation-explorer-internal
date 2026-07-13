@@ -11,6 +11,7 @@ interface Props {
   onOpenSettings: () => void
   refreshSignal?: number
   onFetchStatus?: (err: unknown | null) => void
+  onFilteredChange?: (list: ConversationSummary[]) => void
 }
 
 function relativeTime(iso: string): string {
@@ -22,7 +23,7 @@ function relativeTime(iso: string): string {
   return `${Math.floor(hrs / 24)}d ago`
 }
 
-export default function ConversationList({ onSelect, selected, onOpenSettings, refreshSignal, onFetchStatus }: Props) {
+export default function ConversationList({ onSelect, selected, onOpenSettings, refreshSignal, onFetchStatus, onFilteredChange }: Props) {
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<unknown>(null)
@@ -83,6 +84,9 @@ export default function ConversationList({ onSelect, selected, onOpenSettings, r
     }
     return true
   }), [conversations, search, channelFilter, agentFilter, outcomeFilter, phoneFilter])
+
+  useEffect(() => { onFilteredChange?.(filtered) }, [filtered])
+
   useEffect(() => {
     if (!loading && filtered.length === 0 && conversations.length > 0) {
       logWarn('ConversationList', 'filtered.empty', { search, channelFilter, outcomeFilter, hasPhoneFilter: !!phoneFilter, agentFilterCount: agentFilter.size })
