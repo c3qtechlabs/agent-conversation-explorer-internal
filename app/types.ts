@@ -22,6 +22,15 @@ export interface ConversationEvent {
   customDimensions: Record<string, string>
 }
 
+// Raw Omnichannel/Contact Center routing telemetry (`traces` table, `powerplatform.analytics.*`
+// custom dimensions) for a single conversation. Distinct from ConversationEvent, which covers
+// the Copilot Studio bot event schema (`customEvents`, `name`-keyed).
+export interface RoutingEvent {
+  timestamp: string
+  subscenario: string
+  customDimensions: Record<string, string>
+}
+
 export interface AppInsightsTable {
   name: string
   columns: Array<{ name: string; type: string }>

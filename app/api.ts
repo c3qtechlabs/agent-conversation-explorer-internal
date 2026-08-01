@@ -1,4 +1,4 @@
-import type { AppInsightsResult, ApiErrorBody, ApiErrorCode, ConversationSummary, ConversationEvent, ConversationOutcome, AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult, AppStatus, FolderPickerResult } from './types'
+import type { AppInsightsResult, ApiErrorBody, ApiErrorCode, ConversationSummary, ConversationEvent, RoutingEvent, ConversationOutcome, AuthStatus, DeviceCodeInfo, EnvSettings, ConnectionTestResult, AppStatus, FolderPickerResult } from './types'
 
 export class ApiError extends Error {
   constructor(public code: ApiErrorCode, public status: number, message: string) {
@@ -195,6 +195,19 @@ export async function fetchConversationEvents(conversationId: string): Promise<C
       timestamp: r.timestamp as string,
       name: r.name as string,
       cloudRoleInstance: (r.cloudRoleInstance as string) || '',
+      customDimensions: parseDynamic(r.customDimensions),
+    }))
+}
+
+export async function fetchRoutingEvents(conversationId: string): Promise<RoutingEvent[]> {
+  const data = await postJson('/api/routing-events', { conversationId })
+  const table = data.tables?.[0]
+  if (!table) return []
+  return table.rows
+    .map(row => Object.fromEntries(table.columns.map((col, i) => [col.name, row[i]])))
+    .map(r => ({
+      timestamp: r.timestamp as string,
+      subscenario: (r.subscenario as string) || '',
       customDimensions: parseDynamic(r.customDimensions),
     }))
 }

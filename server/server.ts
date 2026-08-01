@@ -245,6 +245,28 @@ convEvents
   }
 })
 
+app.post('/api/routing-events', async (req, res) => {
+  try {
+    const conversationId = requireString(
+      (req.body as { conversationId?: unknown }).conversationId,
+      'conversationId',
+      200
+    )
+    const safeId = conversationId.replace(/"/g, '')
+    const query = `
+let convId = "${safeId}";
+traces
+| extend cd = parse_json(customDimensions)
+| extend subscenario = tostring(cd["powerplatform.analytics.subscenario"])
+| where tostring(cd["powerplatform.analytics.resource.id"]) == convId
+| project timestamp, subscenario, customDimensions
+| order by timestamp asc`
+    res.json(await queryAppInsights(query))
+  } catch (err) {
+    sendError(res, err)
+  }
+})
+
 // Dev-only endpoint for client logs. Guarded so it won't be enabled in production.
 if (process.env.NODE_ENV !== 'production') {
   app.post('/api/local-log', (req, res) => {

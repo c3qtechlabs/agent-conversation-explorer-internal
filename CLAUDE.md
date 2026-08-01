@@ -47,10 +47,11 @@ LOG_LEVEL="info"                    # debug | info | warn | error (default: info
 │       ├── FilterPopover.tsx       # Popover: channel, agent, phone, outcome filters
 │       ├── AgentFilter.tsx         # Multi-select agent filter
 │       ├── SettingsMenu.tsx        # Full settings panel: theme, Azure auth, connection string, logging
-│       ├── ConversationDetail.tsx  # Three-tab detail view (Chat / Execution Path / Errors)
+│       ├── ConversationDetail.tsx  # Four-tab detail view (Chat / Execution Path / Errors / Routing)
 │       ├── ChatView.tsx            # Message bubble rendering (user/bot, text/voice channels)
 │       ├── ExecutionPath.tsx       # Topic flow visualizer with collapsible action details
-│       └── ErrorPanel.tsx          # Error log with full customDimensions JSON
+│       ├── ErrorPanel.tsx          # Error log with full customDimensions JSON
+│       └── RoutingPath.tsx         # Omnichannel routing timeline (queue/agent assignment, transfers, overflow)
 ```
 
 ## Data Flow
@@ -63,6 +64,7 @@ LOG_LEVEL="info"                    # debug | info | warn | error (default: info
 |--------|------|-------------|
 | `POST` | `/api/query` | Accepts raw KQL; used by `fetchConversations` |
 | `POST` | `/api/conversation-events` | Accepts `{ conversationId }`, runs fixed KQL server-side (ID sanitized before embedding) |
+| `POST` | `/api/routing-events` | Accepts `{ conversationId }`; queries `traces` (Omnichannel/Contact Center routing telemetry) for the same ID, ordered by timestamp |
 | `GET`  | `/api/auth-status` | Returns current Azure CLI identity (`loggedIn`, `name`, `subscription`, `tenantId`, `tenantDisplayName`) |
 | `POST` | `/api/auth-login` | Starts `az login --use-device-code`; returns `{ deviceCodeUrl, userCode }` or `{ loggedIn: true }` |
 | `POST` | `/api/auth-logout` | Runs `az logout`; clears cached token |
@@ -106,6 +108,7 @@ The `⚙ Settings` button opens a centered panel (70vw) managed by `SettingsMenu
 
 - `fetchConversations(timeRange)` — aggregates events per conversation: message counts, error counts, topics list, channel, caller phone. Returns top 500 sorted by recency.
 - `fetchConversationEvents(conversationId)` — fetches all raw telemetry events for a single conversation, ordered by timestamp.
+- `fetchRoutingEvents(conversationId)` — fetches raw Omnichannel routing telemetry (`traces` table, `powerplatform.analytics.*` / `omnichannel.*` custom dimensions) for a single conversation, ordered by timestamp. Separate schema from the bot `customEvents` queries above — see "Routing" tab below. Returns an empty list (not an error) when the environment has no Omnichannel routing telemetry.
 
 ## UI
 
@@ -120,6 +123,7 @@ The `⚙ Settings` button opens a centered panel (70vw) managed by `SettingsMenu
 - **Chat** — user/bot message bubbles; text (T) and voice (S) channels shown separately; AI-generated responses are badged.
 - **Execution Path** — groups events by `TopicStart`/`TopicEnd`; shows nested actions with Kind and ActionId; expandable context rows and raw JSON per action; detects interrupted topics.
 - **Errors** — lists all `OnErrorLog` events with full `customDimensions` JSON; links to the relevant step in Execution Path.
+- **Routing** — live-agent Omnichannel routing timeline built client-side from `fetchRoutingEvents` (`RoutingPath.tsx`): bullseye ring expansion, agent assignment offers with accept/reject/timeout outcomes, fallback, transfers/consults, and overflow. Shows an empty state (not an error) when the environment has no Omnichannel routing telemetry for that conversation — this is expected for bot-only deployments.
 
 ## Git & PR Conventions
 

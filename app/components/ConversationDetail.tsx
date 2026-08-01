@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchConversationEvents } from '../api'
+import { fetchConversationEvents, fetchRoutingEvents } from '../api'
 import { logAction, logUserAction } from '../utils/logger'
-import type { ConversationSummary, ConversationEvent } from '../types'
+import type { ConversationSummary, ConversationEvent, RoutingEvent } from '../types'
 import ChatView, { type ChannelFilter } from './ChatView'
 import ExecutionPath from './ExecutionPath'
 import ErrorPanel from './ErrorPanel'
 import ErrorState from './ErrorState'
+import RoutingPath from './RoutingPath'
 
 interface Props {
   conversation: ConversationSummary
 }
 
-type Tab = 'chat' | 'execution' | 'errors'
+type Tab = 'chat' | 'execution' | 'errors' | 'routing'
 
 function getDesignModeLabel(events: ConversationEvent[]): { label: string; tone: 'design' | 'live' } | null {
   for (const event of events) {
@@ -31,7 +32,7 @@ const CHANNEL_FILTERS: { value: ChannelFilter; label: string; title: string }[] 
   { value: 'voice', label: 'S',   title: 'Show voice only' },
 ]
 
-const TABS: Tab[] = ['chat', 'execution', 'errors']
+const TABS: Tab[] = ['chat', 'execution', 'errors', 'routing']
 
 const EXEC_NAMES = new Set(['TopicStart', 'TopicAction', 'TopicEnd'])
 const MSG_NAMES  = new Set(['BotMessageSend', 'BotMessageReceived'])
@@ -40,6 +41,8 @@ export default function ConversationDetail({ conversation }: Props) {
   const [events, setEvents] = useState<ConversationEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<unknown>(null)
+  const [routingEvents, setRoutingEvents] = useState<RoutingEvent[]>([])
+  const [routingLoading, setRoutingLoading] = useState(true)
   const [tab, setTab] = useState<Tab>('chat')
   const [refreshKey, setRefreshKey] = useState(0)
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('both')
@@ -75,6 +78,18 @@ export default function ConversationDetail({ conversation }: Props) {
       .then(data => { logAction('ConversationDetail', 'events.loaded', { conversationId: conversation.conversationId, count: data.length }); setEvents(data) })
       .catch(setError)
       .finally(() => setLoading(false))
+  }, [conversation.conversationId, refreshKey])
+
+  // Routing telemetry lives in a different table/schema (Omnichannel `traces`, not bot
+  // `customEvents`) and may not exist at all in bot-only environments — fetched and tracked
+  // independently so a slow or empty result never blocks the Chat/Execution/Errors tabs.
+  useEffect(() => {
+    setRoutingLoading(true)
+    setRoutingEvents([])
+    fetchRoutingEvents(conversation.conversationId)
+      .then(data => { logAction('ConversationDetail', 'routingEvents.loaded', { conversationId: conversation.conversationId, count: data.length }); setRoutingEvents(data) })
+      .catch(err => logAction('ConversationDetail', 'routingEvents.failed', { conversationId: conversation.conversationId, error: String(err) }))
+      .finally(() => setRoutingLoading(false))
   }, [conversation.conversationId, refreshKey])
 
   const seen = new Set<string>()
@@ -182,7 +197,9 @@ export default function ConversationDetail({ conversation }: Props) {
               ? `Chat (${messages.length})`
               : id === 'execution'
               ? `Execution Path (${execEvents.length})`
-              : `Errors${errors.length > 0 ? ` (${errors.length})` : ''}`
+              : id === 'errors'
+              ? `Errors${errors.length > 0 ? ` (${errors.length})` : ''}`
+              : `Routing${routingEvents.length > 0 ? ` (${routingEvents.length})` : ''}`
             return (
               <button
                 key={id}
@@ -218,6 +235,9 @@ export default function ConversationDetail({ conversation }: Props) {
           {tab === 'chat'      && <ChatView events={messages} allEvents={events} channelFilter={channelFilter} useUtc={useUtc} showActivityDetails={showActivityDetails} />}
           {tab === 'execution' && <ExecutionPath events={execEvents} otherEvents={otherEvents} highlightActionId={highlightActionId} useUtc={useUtc} showActivityDetails={showActivityDetails} />}
           {tab === 'errors'    && <ErrorPanel events={errors} allEvents={events} onNavigate={handleNavigateToAction} useUtc={useUtc} />}
+          {tab === 'routing'   && (routingLoading
+            ? <div className="loading" role="status" style={{ padding: 20 }}>Loading routing events…</div>
+            : <RoutingPath events={routingEvents} useUtc={useUtc} />)}
         </div>
       )}
     </div>

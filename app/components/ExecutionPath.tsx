@@ -166,7 +166,7 @@ function ActionContext({ kind, dims }: { kind: string; dims: Record<string, stri
   )
 }
 
-function InfoTooltip({ text, label, anchor = 'right' }: { text: string; label: string; anchor?: 'left' | 'right' }) {
+export function InfoTooltip({ text, label, anchor = 'right' }: { text: string; label: string; anchor?: 'left' | 'right' }) {
   const [visible, setVisible] = useState(false)
   const btnRef = useRef<HTMLSpanElement>(null)
   const [tipStyle, setTipStyle] = useState<React.CSSProperties>({})
